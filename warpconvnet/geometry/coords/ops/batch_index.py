@@ -135,13 +135,20 @@ def batch_indexed_coordinates(
     num_points = batched_coords.shape[0]
     num_batches = len(offsets) - 1
 
+    # Validate BEFORE dispatching to repeat_interleave. `output_size=` is a
+    # promise to the CUDA kernel: if it disagrees with cumsum(counts)[-1] the
+    # kernel raises a DEVICE-SIDE ASSERT, which kills the CUDA context for the
+    # rest of the process and misattributes itself to whatever runs next. Stock
+    # raised a clean, recoverable RuntimeError here, so the check keeps the
+    # failure mode a host-side error at the actual call site.
+    if offsets.device.type == "cpu":
+        assert (
+            int(offsets[-1]) == num_points
+        ), f"Offsets {offsets} does not match the number of points {num_points}"
+
     if num_batches == 1:
         # Every row belongs to batch 0. Skips the repeat_interleave and the
         # offsets host-to-device copy altogether.
-        if offsets.device.type == "cpu":
-            assert (
-                int(offsets[-1]) == num_points
-            ), f"Offsets {offsets} does not match the number of points {num_points}"
         batch_index = torch.zeros(
             (num_points, 1), dtype=batched_coords.dtype, device=device
         )
