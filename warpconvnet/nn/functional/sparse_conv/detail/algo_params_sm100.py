@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Autotune candidates for the Blackwell (sm_100) deep-pipe forward tiles.
+
+Owned by the CUTLASS/GEMM workstream. ``algo_params.py`` consumes this with a
+two-line hook::
+
+    from .algo_params_sm100 import _AB_MASK_SM100
+    ...
+    params.extend(_AB_MASK_SM100)
+
+The tiles are ``MaskGemm_forward_sm100_deep_pipe`` (hand-written, see
+``csrc/mask_gemm/include/MaskGemm_forward_sm100_deep_pipe.h``). They differ from
+the incumbent forward tiles in exactly one way: the (kernel offset, k-tile)
+product is flattened into ONE cp.async pipeline, so the pipeline fills and
+drains once per output tile instead of once per active kernel offset, and the
+submanifold identity offset rides that pipeline instead of a fully serialized
+``cp_async_wait<0>``-per-k-tile shortcut.
+
+They are compiled ONLY into builds carrying an accelerated ``10.0a`` target
+(``compile_archs=(100,)`` in ``csrc/mask_gemm/tile_metadata.py``), because the
+useful stage counts need B200's 232,448 B opt-in shared-memory budget; the
+python arch gate in ``detail/tile_metadata.py`` filters them out everywhere
+else with no change needed there.
+
+Constraints that the pool below encodes:
+  * MaskWords == 1 only (K <= 32). The binding raises for mask_words > 1.
+  * fp16->fp16 and bf16->bf16 only (no f32 output instantiation).
+  * 64x128 tiles want C_out >= 128; 64x64 tiles want C_out >= 64. That is
+    already enforced by ``TileMetadata.handles_c_out``.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Tuple
+
+_HAS_MASK_GEMM = False
+try:  # pragma: no cover - import probe, mirrors algo_params.py
+    import warpconvnet._C as _test_C
+
+    _HAS_MASK_GEMM = hasattr(_test_C, "mask_gemm")
+except ImportError:  # pragma: no cover
+    pass
+
+
+# tile_id -> (tile_m, tile_n, num_stages, smem_bytes_fp16)
+SM100_DEEP_TILES: Dict[int, Tuple[int, int, int, int]] = {
+    1000: (64, 64, 6, 49_408),
+    1001: (64, 128, 6, 74_112),
+    1002: (64, 128, 4, 49_408),
+    1003: (64, 128, 8, 98_816),
+    1004: (64, 64, 10, 82_176),
+}
+
+
+def _mk(tile_ids) -> List[Tuple[str, Dict[str, Any]]]:
+    if not _HAS_MASK_GEMM:
+        return []
+    return [("mask_gemm", {"tile_id": t}) for t in tile_ids]
+
+
+# Wide-channel candidates (C_out >= 128). 1001 (6 stages) is the default pick;
+# 1002/1003 bracket it so the autotuner can find the depth/occupancy optimum on
+# the actual device rather than trusting a hardcoded stage count.
+_AB_MASK_SM100_WIDE = _mk((1001, 1003, 1002))
+
+# Narrow-channel candidates (64 <= C_out < 128).
+_AB_MASK_SM100_NARROW = _mk((1000, 1004))
+
+# Everything, for the generic hook.
+_AB_MASK_SM100 = _AB_MASK_SM100_WIDE + _AB_MASK_SM100_NARROW
+
+__all__ = [
+    "SM100_DEEP_TILES",
+    "_AB_MASK_SM100",
+    "_AB_MASK_SM100_NARROW",
+    "_AB_MASK_SM100_WIDE",
+]

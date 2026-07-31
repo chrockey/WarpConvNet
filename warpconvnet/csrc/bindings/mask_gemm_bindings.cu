@@ -13,6 +13,7 @@
 
 #include "../include/gemm_error_codes.h"
 #include "../include/gemm_mma_tiles.h"        // canonical tile_tag struct decls
+#include "../include/mask_gemm_sm100_launch.h"  // Blackwell deep-pipe fwd tiles (1000-1004)
 #include "../include/mask_gemm_tile_enums.h"  // FwdTile/DgradTile/WgradTile (warpgemm-emitted)
 #include "../include/wcn_pcoff_tiles.h"       // wcn-only Pcoff_* tile tags + CuteTileConfig specs
 #include "cutlass/numeric_types.h"
@@ -1106,6 +1107,55 @@ int mask_gemm_fwd(torch::Tensor input,
           [](auto &&...a) { return cute_gemm::launch_mask_gemm_fwd_f32out_sb_mw<In, 12>(a...); }, \
           args))
 
+#if defined(WARPCONVNET_SM100_ENABLED)
+  // Blackwell (sm_100) deep, cross-offset-persistent forward pipeline.
+  // Hand-written; see csrc/mask_gemm/include/MaskGemm_forward_sm100_deep_pipe.h.
+  // MaskWords=1 only (K <= 32) — the flattened offset walk keeps its cursor in
+  // registers, which only holds for a single mask word.
+  //   1000 : 64x64x32  NumStages=6    1001 : 64x128x32 NumStages=6
+  //   1002 : 64x128x32 NumStages=4    1003 : 64x128x32 NumStages=8
+  //   1004 : 64x64x32  NumStages=10
+  if (tile >= 1000 && tile <= 1004) {
+    TORCH_CHECK(mask_words <= 1,
+                "mask_gemm_fwd tile ",
+                tile,
+                " (sm100 deep-pipe) is MaskWords=1 only; got mask_words=",
+                mask_words);
+#define SM100_DEEP_CALL(In, TileTag, Stages)                                       \
+  std::apply(                                                                      \
+      [](auto &&...a) {                                                            \
+        return cute_gemm::                                                         \
+            launch_mask_gemm_fwd_sm100_deep<In, gemm::TileTag, In, Stages>(a...); \
+      },                                                                           \
+      args)
+#define SM100_DEEP_SWITCH(In)                              \
+  switch (tile) {                                          \
+    case 1000:                                             \
+      return SM100_DEEP_CALL(In, Tile64x64x32, 6);         \
+    case 1001:                                             \
+      return SM100_DEEP_CALL(In, Tile64x128x32, 6);        \
+    case 1002:                                             \
+      return SM100_DEEP_CALL(In, Tile64x128x32, 4);        \
+    case 1003:                                             \
+      return SM100_DEEP_CALL(In, Tile64x128x32, 8);        \
+    case 1004:                                             \
+      return SM100_DEEP_CALL(In, Tile64x64x32, 10);        \
+    default:                                               \
+      break;                                               \
+  }
+    if (si == torch::kFloat16 && so == torch::kFloat16) {
+      SM100_DEEP_SWITCH(cutlass::half_t);
+    }
+#ifndef DISABLE_BFLOAT16
+    if (si == torch::kBFloat16 && so == torch::kBFloat16) {
+      SM100_DEEP_SWITCH(cutlass::bfloat16_t);
+    }
+#endif
+#undef SM100_DEEP_SWITCH
+#undef SM100_DEEP_CALL
+  }
+#endif  // WARPCONVNET_SM100_ENABLED
+
   // wcn-only fwd f32-output tiles (no canonical equivalent):
   //   80 = aligned f32-output, 82 = scalar-B f32-output
   if (tile == 80 || tile == 82) {
@@ -2167,6 +2217,64 @@ void register_mask_gemm(py::module &m) {
       "Full wcn dispatch truth table: every launchable (op, tile_id) arm -> the "
       "kernel struct it actually launches, per mask_words range, with a note "
       "documenting any deviation from canonical metadata.");
+
+  // -- sm100 deep-pipe introspection. ncu is unusable in the training
+  //    container (ERR_NVGPUCTRPERM), so occupancy has to come from the
+  //    driver API rather than a profiler.
+  prod.def(
+      "sm100_deep_info",
+      [](int tile_id, const std::string &dtype) {
+        py::dict d;
+        d["tile_id"] = tile_id;
+        d["smem_bytes"] = -1;
+        d["max_active_blocks_per_sm"] = -1;
+#if defined(WARPCONVNET_SM100_ENABLED)
+        bool is_half = (dtype == "f16" || dtype == "float16" || dtype == "half");
+#define SM100_INFO_ONE(In, TileTag, Stages)                                              \
+  do {                                                                                   \
+    d["smem_bytes"] =                                                                    \
+        cute_gemm::sm100_deep_smem_bytes<In, warpconvnet::gemm::TileTag, In, Stages>();  \
+    d["max_active_blocks_per_sm"] =                                                      \
+        cute_gemm::sm100_deep_max_active_blocks<In,                                      \
+                                                warpconvnet::gemm::TileTag,              \
+                                                In,                                      \
+                                                Stages>();                               \
+  } while (0)
+#define SM100_INFO_SWITCH(In)                       \
+  switch (tile_id) {                                \
+    case 1000:                                      \
+      SM100_INFO_ONE(In, Tile64x64x32, 6);          \
+      break;                                        \
+    case 1001:                                      \
+      SM100_INFO_ONE(In, Tile64x128x32, 6);         \
+      break;                                        \
+    case 1002:                                      \
+      SM100_INFO_ONE(In, Tile64x128x32, 4);         \
+      break;                                        \
+    case 1003:                                      \
+      SM100_INFO_ONE(In, Tile64x128x32, 8);         \
+      break;                                        \
+    case 1004:                                      \
+      SM100_INFO_ONE(In, Tile64x64x32, 10);         \
+      break;                                        \
+    default:                                        \
+      break;                                        \
+  }
+        if (is_half) {
+          SM100_INFO_SWITCH(cutlass::half_t);
+        } else {
+          SM100_INFO_SWITCH(cutlass::bfloat16_t);
+        }
+#undef SM100_INFO_SWITCH
+#undef SM100_INFO_ONE
+#endif
+        return d;
+      },
+      py::arg("tile_id"),
+      py::arg("dtype") = "f16",
+      "Static smem footprint and cudaOccupancyMaxActiveBlocksPerMultiprocessor "
+      "for an sm100 deep-pipe forward tile (1000-1004). -1 if the build has no "
+      "accelerated 10.0a target.");
 }
 }  // namespace bindings
 }  // namespace warpconvnet
