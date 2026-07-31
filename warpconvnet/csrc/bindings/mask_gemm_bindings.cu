@@ -13,7 +13,8 @@
 
 #include "../include/gemm_error_codes.h"
 #include "../include/gemm_mma_tiles.h"        // canonical tile_tag struct decls
-#include "../include/mask_gemm_sm100_launch.h"  // Blackwell deep-pipe fwd tiles (1000-1004)
+#include "../include/mask_gemm_sm100_launch.h"  // Blackwell deep-pipe fwd tiles (1000-1005)
+#include "../include/wcn_sm100_tiles.h"       // wcn-only Tile64x128x32_8W tag + config
 #include "../include/mask_gemm_tile_enums.h"  // FwdTile/DgradTile/WgradTile (warpgemm-emitted)
 #include "../include/wcn_pcoff_tiles.h"       // wcn-only Pcoff_* tile tags + CuteTileConfig specs
 #include "cutlass/numeric_types.h"
@@ -1114,8 +1115,8 @@ int mask_gemm_fwd(torch::Tensor input,
   // registers, which only holds for a single mask word.
   //   1000 : 64x64x32  NumStages=6    1001 : 64x128x32 NumStages=6
   //   1002 : 64x128x32 NumStages=4    1003 : 64x128x32 NumStages=8
-  //   1004 : 64x64x32  NumStages=10
-  if (tile >= 1000 && tile <= 1004) {
+  //   1004 : 64x64x32  NumStages=10  1005 : 64x128x32 NumStages=6, 8 warps
+  if (tile >= 1000 && tile <= 1005) {
     TORCH_CHECK(mask_words <= 1,
                 "mask_gemm_fwd tile ",
                 tile,
@@ -1140,6 +1141,8 @@ int mask_gemm_fwd(torch::Tensor input,
       return SM100_DEEP_CALL(In, Tile64x128x32, 8);        \
     case 1004:                                             \
       return SM100_DEEP_CALL(In, Tile64x64x32, 10);        \
+    case 1005:                                             \
+      return SM100_DEEP_CALL(In, Tile64x128x32_8W, 6);     \
     default:                                               \
       break;                                               \
   }
@@ -2257,6 +2260,9 @@ void register_mask_gemm(py::module &m) {
     case 1004:                                      \
       SM100_INFO_ONE(In, Tile64x64x32, 10);         \
       break;                                        \
+    case 1005:                                      \
+      SM100_INFO_ONE(In, Tile64x128x32_8W, 6);      \
+      break;                                        \
     default:                                        \
       break;                                        \
   }
@@ -2273,7 +2279,7 @@ void register_mask_gemm(py::module &m) {
       py::arg("tile_id"),
       py::arg("dtype") = "f16",
       "Static smem footprint and cudaOccupancyMaxActiveBlocksPerMultiprocessor "
-      "for an sm100 deep-pipe forward tile (1000-1004). -1 if the build has no "
+      "for an sm100 deep-pipe forward tile (1000-1005). -1 if the build has no "
       "accelerated 10.0a target.");
 }
 }  // namespace bindings

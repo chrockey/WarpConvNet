@@ -15,6 +15,7 @@
 #if defined(WARPCONVNET_SM100_ENABLED)
 
 #include "include/mask_gemm_sm100_launch.h"
+#include "include/wcn_sm100_tiles.h"
 #include "mask_gemm/include/MaskGemm_forward_sm100_deep_pipe.h"
 
 namespace warpconvnet {
@@ -111,6 +112,7 @@ int sm100_deep_max_active_blocks() {
 //   1002 : 64x128x32  NumStages=4   (49 KiB smem)
 //   1003 : 64x128x32  NumStages=8   (98 KiB smem)
 //   1004 : 64x64x32   NumStages=10  (82 KiB smem)
+//   1005 : 64x128x32  NumStages=6, EIGHT warps / 256 threads (74 KiB smem)
 #define WCN_INST_SM100_DEEP(ElemIn, TileTag, NumStages)                                 \
   template int launch_mask_gemm_fwd_sm100_deep<ElemIn, gemm::TileTag, ElemIn, NumStages>( \
       const void *,                                                                     \
@@ -140,6 +142,7 @@ WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 6)   // 1001
 WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 4)   // 1002
 WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 8)   // 1003
 WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 10)   // 1004
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32_8W, 6)  // 1005 (256 threads)
 
 #undef WCN_INST_SM100_DEEP_BOTH_DTYPES
 #undef WCN_INST_SM100_DEEP

@@ -50,6 +50,7 @@ SM100_DEEP_TILES: Dict[int, Tuple[int, int, int, int]] = {
     1002: (64, 128, 4, 49_408),
     1003: (64, 128, 8, 98_816),
     1004: (64, 64, 10, 82_176),
+    1005: (64, 128, 6, 74_112),  # 256 threads (2x4 warps)
 }
 
 
@@ -62,7 +63,7 @@ def _mk(tile_ids) -> List[Tuple[str, Dict[str, Any]]]:
 # Wide-channel candidates (C_out >= 128). 1001 (6 stages) is the default pick;
 # 1002/1003 bracket it so the autotuner can find the depth/occupancy optimum on
 # the actual device rather than trusting a hardcoded stage count.
-_AB_MASK_SM100_WIDE = _mk((1001, 1003, 1002))
+_AB_MASK_SM100_WIDE = _mk((1001, 1003, 1002, 1005))
 
 # Narrow-channel candidates (64 <= C_out < 128).
 _AB_MASK_SM100_NARROW = _mk((1000, 1004))
