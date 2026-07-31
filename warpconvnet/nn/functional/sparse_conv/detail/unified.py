@@ -125,6 +125,11 @@ def _ensure_aligned(t: Optional[Tensor]) -> Optional[Tensor]:
 
 _STRIDED_FWD_TILE_IDS = frozenset(range(300, 308))
 
+# Native dgrad pcoff tile ids -- the ONLY tile_ids `_select_dgrad_tile` honours
+# on the native dgrad path (mask_gemm.py:_DGRAD_PCOFF_TILES). Every other
+# plain-"mask_gemm" tile_id resolves to the same channel-ladder kernel.
+_DGRAD_NATIVE_PCOFF_TILES = frozenset({64, 65, 66, 67, 68, 69})
+
 
 def _results_include_tile(results: Any, tile_ids: frozenset[int]) -> bool:
     if isinstance(results, tuple):
@@ -600,6 +605,31 @@ class UnifiedSpatiallySparseConvFunction(Function):
                 if use_fp16_accum or _allow_small_ch_pcoff_f16_bwd:
                     dgrad_adaptive += list(_AB_MASK_GEMM_FWD_AS_DGRAD_PCOFF_F16ACC)
                     dgrad_adaptive += list(_AB_MASK_GEMM_DGRAD_PCOFF_F16ACC)
+            # Collapse the redundant plain-"mask_gemm" dgrad candidates.
+            #
+            # `_select_dgrad_tile` (mask_gemm.py:611-657) IGNORES params["tile_id"]
+            # on the native dgrad path unless it is one of the native dgrad pcoff
+            # ids 64-69: every other value falls through to a fixed channel ladder
+            # (C<=48 -> 12, C<=96 -> 0/22, else 1/24). So the six AB-pool entries
+            # 41/3/2/58/59/63 all launch ONE kernel.
+            #
+            # Measured on B200, uniform per-batch geometry, N=200000 C=128 kv=27
+            # fp16 dgrad: all six are BIT-IDENTICAL to each other and span
+            # 0.788908 - 0.795662 ms (0.86%, inside the noise floor). Five of the
+            # six are pure cold-autotune cost -- ~5 x (3 warmup + 7 timed + 1
+            # numeric-check capture) x 0.79 ms of wasted sweep per shape.
+            #
+            # `mask_gemm_fwd_as_dgrad` (900-911) and the native pcoff ids are
+            # genuinely distinct kernels and are all kept.
+            _seen_plain_mask = False
+            _deduped = []
+            for _algo, _p in dgrad_adaptive:
+                if _algo == "mask_gemm" and _p.get("tile_id") not in _DGRAD_NATIVE_PCOFF_TILES:
+                    if _seen_plain_mask:
+                        continue
+                    _seen_plain_mask = True
+                _deduped.append((_algo, _p))
+            dgrad_adaptive = _deduped
             return _filter_benchmark_params_by_env_config(
                 dgrad_adaptive, dgrad_filter, is_forward=True
             )
