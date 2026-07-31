@@ -79,7 +79,17 @@ class Geometry:
             device=kwargs.get("device", None),
         )
 
-        assert (batched_coordinates.offsets == self.batched_features.offsets).all()
+        # This assert runs on EVERY construction, and `replace()` constructs a new
+        # Geometry for every norm / activation / MLP -- measured at 357 calls per
+        # spunet101 forward, i.e. 716 `aten::eq` + 451 `aten::all` ops that spconv
+        # has no equivalent of (~3.0 ms of a 43.5 ms host-time deficit). On the
+        # feature-only path the offsets object is literally the same one the
+        # features were just built from (`replace` passes
+        # `new_coords.offsets` into `to_batched_features`), so the comparison is
+        # vacuous. Short-circuit on identity; the real check still runs whenever
+        # the two actually differ.
+        _co, _fo = batched_coordinates.offsets, self.batched_features.offsets
+        assert _co is _fo or (_co == _fo).all()
         # Extra arguments for subclasses
         # First check _extra_attributes in kwargs. This happens when we use dataclasses.replace
         if "_extra_attributes" in kwargs:
