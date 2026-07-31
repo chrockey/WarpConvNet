@@ -807,12 +807,23 @@ def _get_adaptive_AtB_params(
         return params
 
     # ch <= 64, small N: cute_grouped 57%, implicit 29%, mask competitive
+    #
+    # `implicit_gemm` REMOVED from this branch on sm_100. This was the only
+    # adaptive pool it still appeared in (ch<=64 AND N<=16384). Measured on B200,
+    # uniform per-batch geometry, N=14000 B=8 C=64 kv=27 fp16 wgrad, 25 timed
+    # iters, full 18-candidate pool:
+    #     mask_gemm(tile 9, split_k 32)   0.056672 ms   <- winner
+    #     cute_grouped(mma_tile 3)        0.234080 ms   4.13x
+    #     implicit_gemm                   2.973568 ms   52.47x  <- slowest of 18
+    # It can never be selected, so it only costs cold-autotune wall time:
+    # (3 warmup + 7 timed + 1 numeric-check capture) x 2.97 ms ~= 33 ms per shape.
+    # A network with 56-101 narrow layers pays that per distinct shape at startup.
+    # Total-failure coverage is unaffected: _run_backward_benchmarks already falls
+    # back to explicit_gemm when no candidate succeeds.
     if 0 < log_n <= 14:
         params = []
         params.extend(_atb_prod)
         params.extend(_AB_CUTE_GROUPED)
-
-        params.extend(_ATB_IMPLICIT_GEMM)
         params.extend(_AB_CUTE_SM90)
         params.extend(_AB_CUTE_GROUPED_SM90)
         return params
