@@ -64,15 +64,19 @@ def _mk(tile_ids) -> List[Tuple[str, Dict[str, Any]]]:
     return [("mask_gemm", {"tile_id": t}) for t in tile_ids]
 
 
-# Wide-channel candidates (C_out >= 128), ordered by the measured B200 sweep.
-# Depth beyond 4 stages was neutral-to-negative, and achieved blocks/SM was the
-# ordering variable, so the minBlocks-constrained tiles lead. 1003 (8 stages)
+# Wide-channel candidates (C_out >= 128), ordered by the measured B200 sweep
+# (surface, N=500k, C=256, fp16, kernel ms): 1009 5.2174 < 1006 5.2794 <
+# 1002 6.1004 < 1001 6.1193 < incumbent tile 3 6.8998. Achieved blocks/SM is
+# the ordering variable (3 for 1009/1006, 2 for 1002/1001), not pipeline depth
+# -- 1009 has the SHALLOWEST pipeline of the four. 1003 (8 stages, 2 CTAs/SM)
 # and 1005 (8 warps, 1 CTA/SM) are compiled but deliberately NOT pooled: they
 # lost in every measured cell.
-_AB_MASK_SM100_WIDE = _mk((1006, 1009, 1002, 1001))
+_AB_MASK_SM100_WIDE = _mk((1009, 1006, 1002, 1001))
 
-# Narrow-channel candidates (64 <= C_out < 128). 1004 (10 stages, 2 CTAs/SM)
-# is compiled but not pooled: it lost to 1000 (6 stages, 3 CTAs/SM) everywhere.
+# Narrow-channel candidates (64 <= C_out < 128). Same sweep, C=64:
+# 1007 0.6833 < 1008 0.8095 < 1000 0.8225 < incumbent tile 41 1.0570 ms,
+# i.e. blocks/SM 4 > 3 > 3. 1004 (10 stages, 2 CTAs/SM) is compiled but not
+# pooled: it lost to 1000 (6 stages, 3 CTAs/SM) in every cell.
 _AB_MASK_SM100_NARROW = _mk((1007, 1008, 1000))
 
 # Everything, for the generic hook.
