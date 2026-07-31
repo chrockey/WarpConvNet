@@ -451,7 +451,13 @@ def _fp32_reference_operands(*tensors: Optional[Tensor]) -> Optional[Tuple[Optio
     semantics of the guard.
     """
     try:
-        out = tuple(None if t is None else t.float() for t in tensors)
+        # promote_types, not .float(): a float64 gradcheck operand must NOT be
+        # downcast to fp32, or the "oracle" becomes less precise than the
+        # candidates it is judging. fp16/bf16 -> fp32, fp32 -> fp32, fp64 -> fp64.
+        out = tuple(
+            None if t is None else t.to(torch.promote_types(t.dtype, torch.float32))
+            for t in tensors
+        )
         torch.cuda.synchronize()
         return out
     except (torch.cuda.OutOfMemoryError, RuntimeError) as err:  # pragma: no cover - defensive
@@ -461,6 +467,12 @@ def _fp32_reference_operands(*tensors: Optional[Tensor]) -> Optional[Tuple[Optio
             pass
         logger.debug(f"fp32 reference operands unavailable ({err}); using compute-dtype reference")
         return None
+
+
+# The compute dtypes whose denormal band the compute-dtype oracle falls into.
+# For fp32/fp64 compute the oracle is already exact enough and the upcast is a
+# no-op, so the extra reference pass is skipped entirely.
+_REDUCED_PRECISION_DTYPES = (torch.float16, torch.bfloat16)
 
 
 def _reference_overflows_compute_dtype(
@@ -763,15 +775,19 @@ def _run_forward_benchmarks(
         # see _fp32_reference_operands); compute-dtype oracle only as a fallback
         # when the upcast cannot be materialised.
         ref = None
-        try:
-            ref = _execute_single_fwd_capture("explicit_gemm", {}, fp32=True)
-            torch.cuda.synchronize()
-        except Exception as fp32_err:  # pragma: no cover - defensive
+        _oracle_dtype = compute_dtype if compute_dtype is not None else in_features.dtype
+        if _oracle_dtype in _REDUCED_PRECISION_DTYPES:
             try:
+                ref = _execute_single_fwd_capture("explicit_gemm", {}, fp32=True)
                 torch.cuda.synchronize()
-            except Exception:
-                pass
-            logger.debug(f"fp32 forward reference failed ({fp32_err}); retrying at compute dtype")
+            except Exception as fp32_err:  # pragma: no cover - defensive
+                try:
+                    torch.cuda.synchronize()
+                except Exception:
+                    pass
+                logger.debug(
+                    f"fp32 forward reference failed ({fp32_err}); retrying at compute dtype"
+                )
         if ref is None:
             try:
                 ref = _execute_single_fwd_capture("explicit_gemm", {})
@@ -787,8 +803,9 @@ def _run_forward_benchmarks(
         _eff_dtype = compute_dtype if compute_dtype is not None else in_features.dtype
         if _reference_overflows_compute_dtype(ref, _eff_dtype):
             _disable_numeric_check(
-                f"fp32 reference holds values {_eff_dtype} cannot represent "
-                f"(every candidate overflows identically)"
+                f"reference output is non-finite in {_eff_dtype}: the fp32 oracle "
+                f"holds values {_eff_dtype} cannot represent, so every candidate "
+                f"overflows identically"
             )
             return None
         if _forward_numeric_disqualifies(ref, ref) is not None:
@@ -1049,15 +1066,19 @@ def _run_backward_benchmarks(
         # see _fp32_reference_operands); compute-dtype oracle only as a fallback
         # when the upcast cannot be materialised.
         ref = None
-        try:
-            ref = _execute_single_bwd_capture("explicit_gemm", {}, fp32=True)
-            torch.cuda.synchronize()
-        except Exception as fp32_err:  # pragma: no cover - defensive
+        _oracle_dtype = compute_dtype if compute_dtype is not None else grad_output.dtype
+        if _oracle_dtype in _REDUCED_PRECISION_DTYPES:
             try:
+                ref = _execute_single_bwd_capture("explicit_gemm", {}, fp32=True)
                 torch.cuda.synchronize()
-            except Exception:
-                pass
-            logger.debug(f"fp32 backward reference failed ({fp32_err}); retrying at compute dtype")
+            except Exception as fp32_err:  # pragma: no cover - defensive
+                try:
+                    torch.cuda.synchronize()
+                except Exception:
+                    pass
+                logger.debug(
+                    f"fp32 backward reference failed ({fp32_err}); retrying at compute dtype"
+                )
         if ref is None:
             try:
                 ref = _execute_single_bwd_capture("explicit_gemm", {})
@@ -1086,8 +1107,9 @@ def _run_backward_benchmarks(
             _reference_overflows_compute_dtype(ref_w, _eff_dtype)
         ):
             _disable_numeric_check(
-                f"fp32 reference holds gradient values {_eff_dtype} cannot "
-                f"represent (every candidate overflows identically)"
+                f"reference gradient is non-finite in {_eff_dtype}: the fp32 "
+                f"oracle holds values {_eff_dtype} cannot represent, so every "
+                f"candidate overflows identically"
             )
             _ref_grads = None
             return None
