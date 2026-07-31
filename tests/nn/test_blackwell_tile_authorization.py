@@ -19,11 +19,17 @@ from warpconvnet.nn.functional.sparse_conv.detail.mask_gemm import (
     _require_launchable,
 )
 
+# Forward ids 1000-1005 NO LONGER hold the sm100_umma scaffold: they were
+# repurposed for the hand-written deep, cross-offset-persistent cp.async
+# pipeline (MaskGemm_forward_sm100_deep_pipe), whose backend really is
+# mma_sync and which IS launchable — but only on sm_100, hence
+# compile_archs=(100,). The dgrad/wgrad scaffold ids are untouched and must
+# still never be selected.
 _SM100_SCAFFOLD = {
-    "forward": (1000, 1001),
     "dgrad": (1100, 1101),
     "wgrad": (1200,),
 }
+_SM100_DEEP_PIPE_FWD = (1000, 1001, 1002, 1003, 1004, 1005)
 _SM120_EXPERIMENTAL = {
     "forward": (2000, 2001),
     "dgrad": (2100, 2101),
@@ -49,6 +55,19 @@ def test_active_tiles_never_include_sm100_umma():
     for op in ("forward", "dgrad", "wgrad"):
         backends = {t.backend for t in tm._get_tiles(op, filter_arch=False)}
         assert backends <= tm._LAUNCHABLE_BACKENDS
+
+
+def test_sm100_deep_pipe_fwd_launchable_only_on_sm100(force_arch):
+    """The repurposed forward ids are a real kernel pinned to sm_100."""
+    force_arch(100)
+    for tid in _SM100_DEEP_PIPE_FWD:
+        assert tm.tile_launch_rejection("forward", tid) is None
+    # A single-entry compile_archs is an exact pin, so no other arch inherits
+    # it — not even the binary-compatible sm_103.
+    for arch in (89, 90, 103, 120, 121):
+        force_arch(arch)
+        for tid in _SM100_DEEP_PIPE_FWD:
+            assert tm.tile_launch_rejection("forward", tid) is not None
 
 
 def test_sm100_scaffold_rejected_regardless_of_arch(force_arch):
@@ -165,7 +184,7 @@ def test_foreign_id_rejected():
 
 def test_require_launchable_raises_for_pinned_sm100():
     with pytest.raises(RuntimeError, match="sm100_umma"):
-        _require_launchable("forward", 1000, _METADATA_ABSENT_FWD_LAUNCH_IDS)
+        _require_launchable("dgrad", 1100, _METADATA_ABSENT_DGRAD_LAUNCH_IDS)
     with pytest.raises(RuntimeError, match="sm100_umma"):
         _require_launchable("wgrad", 1200, _METADATA_ABSENT_WGRAD_LAUNCH_IDS)
 
