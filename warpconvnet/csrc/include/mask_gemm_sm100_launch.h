@@ -12,7 +12,7 @@
 // The whole family is compiled ONLY when the build carries an accelerated
 // 10.0a target (build_arch.py: -DWARPCONVNET_SM100_ENABLED). On any other
 // build the tiles are absent and the binding arms below are compiled out, so
-// dispatching tile_id 1000-1004 raises the usual "Unsupported tile_id".
+// dispatching tile_id 1000-1009 raises the usual "Unsupported tile_id".
 
 #pragma once
 
@@ -24,8 +24,9 @@ namespace warpconvnet {
 namespace cute_gemm {
 
 // TileTag selects the (M, N, K) config from CuteTileConfig; NumStages is the
-// pipeline depth (smem/stage = (tM + tN) * tK * sizeof(ElementInput)).
-template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages>
+// pipeline depth (smem/stage = (tM + tN) * tK * sizeof(ElementInput));
+// MinBlocks is the __launch_bounds__ minimum-blocks-per-SM register cap.
+template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages, int MinBlocks>
 int launch_mask_gemm_fwd_sm100_deep(const void *a,
                                     const void *b,
                                     void *d,
@@ -45,10 +46,10 @@ int launch_mask_gemm_fwd_sm100_deep(const void *a,
 // Introspection for the validation harness: static shared-memory footprint of
 // a (TileTag, NumStages) instantiation, and the occupancy the driver reports
 // for it. Returns -1 if the query fails.
-template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages>
+template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages, int MinBlocks>
 int sm100_deep_smem_bytes();
 
-template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages>
+template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages, int MinBlocks>
 int sm100_deep_max_active_blocks();
 
 }  // namespace cute_gemm

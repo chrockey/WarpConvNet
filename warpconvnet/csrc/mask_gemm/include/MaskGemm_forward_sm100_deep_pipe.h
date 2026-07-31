@@ -89,10 +89,17 @@ namespace cute_gemm {
 #endif
 #endif  // WARPGEMM_MW_ASSERT_ENTRY
 
+// MinBlocks_ is forwarded to __launch_bounds__(threads, MinBlocks) in
+// mask_gemm_kernels_common.h. It is a REGISTER cap, not a smem cap (the
+// compiler cannot see the dynamic smem size), which is exactly the knob the
+// iteration-1 measurement said matters: on B200 the achieved blocks/SM ran
+// 3 (tile 1000) > 2 (1001/1002/1003) > 1 (1005) and the kernel time was
+// monotone in it, while pipeline depth beyond 4 stages was neutral.
 template <class TileConfig,
           typename ElementOutput_ = float,
           int MaskWords_ = 1,
-          int NumStages_ = 6>
+          int NumStages_ = 6,
+          int MinBlocks_ = 1>
 struct MaskGemm_forward_sm100_deep_pipe {
   static constexpr int MaskWords = MaskWords_;
   using TileShape = typename TileConfig::TileShape;
@@ -108,7 +115,7 @@ struct MaskGemm_forward_sm100_deep_pipe {
   static constexpr int tM = cute::size<0>(TileShape{});
   static constexpr int tN = cute::size<1>(TileShape{});
   static constexpr int tK = cute::size<2>(TileShape{});
-  static constexpr int MinBlocksPerMultiprocessor = 1;
+  static constexpr int MinBlocksPerMultiprocessor = MinBlocks_;
   static constexpr int NumStages = NumStages_;
   static_assert(NumStages >= 3, "deep-pipe tile needs at least 3 stages");
   static constexpr int NumWarps = MaxThreadsPerBlock / 32;

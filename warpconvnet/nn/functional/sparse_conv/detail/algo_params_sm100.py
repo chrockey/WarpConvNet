@@ -51,6 +51,10 @@ SM100_DEEP_TILES: Dict[int, Tuple[int, int, int, int]] = {
     1003: (64, 128, 8, 98_816),
     1004: (64, 64, 10, 82_176),
     1005: (64, 128, 6, 74_112),  # 256 threads (2x4 warps)
+    1006: (64, 128, 4, 49_680),  # minBlocks=3 -> 160 regs, 3 CTAs/SM
+    1007: (64, 64, 4, 33_104),   # minBlocks=4 -> 124 regs, 4 CTAs/SM
+    1008: (64, 64, 4, 33_104),   # minBlocks=3 -> 150 regs, 3 CTAs/SM
+    1009: (64, 128, 3, 37_392),  # minBlocks=3 -> 159 regs, 3 CTAs/SM
 }
 
 
@@ -60,13 +64,16 @@ def _mk(tile_ids) -> List[Tuple[str, Dict[str, Any]]]:
     return [("mask_gemm", {"tile_id": t}) for t in tile_ids]
 
 
-# Wide-channel candidates (C_out >= 128). 1001 (6 stages) is the default pick;
-# 1002/1003 bracket it so the autotuner can find the depth/occupancy optimum on
-# the actual device rather than trusting a hardcoded stage count.
-_AB_MASK_SM100_WIDE = _mk((1001, 1003, 1002, 1005))
+# Wide-channel candidates (C_out >= 128), ordered by the measured B200 sweep.
+# Depth beyond 4 stages was neutral-to-negative, and achieved blocks/SM was the
+# ordering variable, so the minBlocks-constrained tiles lead. 1003 (8 stages)
+# and 1005 (8 warps, 1 CTA/SM) are compiled but deliberately NOT pooled: they
+# lost in every measured cell.
+_AB_MASK_SM100_WIDE = _mk((1006, 1009, 1002, 1001))
 
-# Narrow-channel candidates (64 <= C_out < 128).
-_AB_MASK_SM100_NARROW = _mk((1000, 1004))
+# Narrow-channel candidates (64 <= C_out < 128). 1004 (10 stages, 2 CTAs/SM)
+# is compiled but not pooled: it lost to 1000 (6 stages, 3 CTAs/SM) everywhere.
+_AB_MASK_SM100_NARROW = _mk((1007, 1008, 1000))
 
 # Everything, for the generic hook.
 _AB_MASK_SM100 = _AB_MASK_SM100_WIDE + _AB_MASK_SM100_NARROW

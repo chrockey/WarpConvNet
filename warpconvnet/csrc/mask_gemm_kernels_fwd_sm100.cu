@@ -22,7 +22,7 @@ namespace warpconvnet {
 namespace cute_gemm {
 
 // One definition, parameterised on (ElemIn, TileTag, ElemOut, NumStages).
-template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages>
+template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages, int MinBlocks>
 int launch_mask_gemm_fwd_sm100_deep(const void *a,
                                     const void *b,
                                     void *d,
@@ -39,7 +39,7 @@ int launch_mask_gemm_fwd_sm100_deep(const void *a,
                                     int identity_offset,
                                     cudaStream_t stream) {
   using Config = CuteTileConfig<ElemIn, TileTag>;
-  using Kernel = MaskGemm_forward_sm100_deep_pipe<Config, ElemOut, 1, NumStages>;
+  using Kernel = MaskGemm_forward_sm100_deep_pipe<Config, ElemOut, 1, NumStages, MinBlocks>;
   constexpr int TileM = cute::size<0>(typename Config::TileShape{});
   constexpr int TileN = cute::size<1>(typename Config::TileShape{});
   if (N_out == 0 || C_in == 0 || C_out == 0) return 0;
@@ -79,17 +79,17 @@ int launch_mask_gemm_fwd_sm100_deep(const void *a,
   return 0;
 }
 
-template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages>
+template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages, int MinBlocks>
 int sm100_deep_smem_bytes() {
   using Config = CuteTileConfig<ElemIn, TileTag>;
-  using Kernel = MaskGemm_forward_sm100_deep_pipe<Config, ElemOut, 1, NumStages>;
+  using Kernel = MaskGemm_forward_sm100_deep_pipe<Config, ElemOut, 1, NumStages, MinBlocks>;
   return static_cast<int>(Kernel::SharedStorageSize);
 }
 
-template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages>
+template <typename ElemIn, typename TileTag, typename ElemOut, int NumStages, int MinBlocks>
 int sm100_deep_max_active_blocks() {
   using Config = CuteTileConfig<ElemIn, TileTag>;
-  using Kernel = MaskGemm_forward_sm100_deep_pipe<Config, ElemOut, 1, NumStages>;
+  using Kernel = MaskGemm_forward_sm100_deep_pipe<Config, ElemOut, 1, NumStages, MinBlocks>;
   size_t smem = Kernel::SharedStorageSize;
   if (smem > 48 * 1024) {
     if (cudaFuncSetAttribute(mask_gemm_kernel_entry<Kernel>,
@@ -113,36 +113,50 @@ int sm100_deep_max_active_blocks() {
 //   1003 : 64x128x32  NumStages=8   (98 KiB smem)
 //   1004 : 64x64x32   NumStages=10  (82 KiB smem)
 //   1005 : 64x128x32  NumStages=6, EIGHT warps / 256 threads (74 KiB smem)
-#define WCN_INST_SM100_DEEP(ElemIn, TileTag, NumStages)                                 \
-  template int launch_mask_gemm_fwd_sm100_deep<ElemIn, gemm::TileTag, ElemIn, NumStages>( \
-      const void *,                                                                     \
-      const void *,                                                                     \
-      void *,                                                                           \
-      const int *,                                                                      \
-      const uint32_t *,                                                                 \
-      const int *,                                                                      \
-      int,                                                                              \
-      int,                                                                              \
-      int,                                                                              \
-      int,                                                                              \
-      int,                                                                              \
-      float,                                                                            \
-      int,                                                                              \
-      int,                                                                              \
-      cudaStream_t);                                                                    \
-  template int sm100_deep_smem_bytes<ElemIn, gemm::TileTag, ElemIn, NumStages>();       \
-  template int sm100_deep_max_active_blocks<ElemIn, gemm::TileTag, ElemIn, NumStages>();
+//   1006 : 64x128x32  NumStages=4, __launch_bounds__ minBlocks=3
+//   1007 : 64x64x32   NumStages=4, __launch_bounds__ minBlocks=4
+//   1008 : 64x64x32   NumStages=4, __launch_bounds__ minBlocks=3
+//   1009 : 64x128x32  NumStages=3, __launch_bounds__ minBlocks=3
+#define WCN_INST_SM100_DEEP(ElemIn, TileTag, NumStages, MinBlocks)                        \
+  template int                                                                             \
+  launch_mask_gemm_fwd_sm100_deep<ElemIn, gemm::TileTag, ElemIn, NumStages, MinBlocks>(    \
+      const void *,                                                                        \
+      const void *,                                                                        \
+      void *,                                                                              \
+      const int *,                                                                         \
+      const uint32_t *,                                                                    \
+      const int *,                                                                         \
+      int,                                                                                 \
+      int,                                                                                 \
+      int,                                                                                 \
+      int,                                                                                 \
+      int,                                                                                 \
+      float,                                                                               \
+      int,                                                                                 \
+      int,                                                                                 \
+      cudaStream_t);                                                                       \
+  template int sm100_deep_smem_bytes<ElemIn, gemm::TileTag, ElemIn, NumStages, MinBlocks>();      \
+  template int sm100_deep_max_active_blocks<ElemIn, gemm::TileTag, ElemIn, NumStages, MinBlocks>();
 
-#define WCN_INST_SM100_DEEP_BOTH_DTYPES(TileTag, NumStages)     \
-  WCN_INST_SM100_DEEP(cutlass::half_t, TileTag, NumStages)      \
-  WCN_INST_SM100_DEEP(cutlass::bfloat16_t, TileTag, NumStages)
+#define WCN_INST_SM100_DEEP_BOTH_DTYPES(TileTag, NumStages, MinBlocks)     \
+  WCN_INST_SM100_DEEP(cutlass::half_t, TileTag, NumStages, MinBlocks)      \
+  WCN_INST_SM100_DEEP(cutlass::bfloat16_t, TileTag, NumStages, MinBlocks)
 
-WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 6)    // 1000
-WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 6)   // 1001
-WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 4)   // 1002
-WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 8)   // 1003
-WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 10)   // 1004
-WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32_8W, 6)  // 1005 (256 threads)
+// Iteration 1 (depth sweep at the default 1-block launch bound).
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 6, 1)      // 1000
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 6, 1)     // 1001
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 4, 1)     // 1002
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 8, 1)     // 1003
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 10, 1)     // 1004
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32_8W, 6, 1)  // 1005 (256 threads)
+
+// Iteration 2 (occupancy pivot). Measured blocks/SM on B200 was 3 (1000) >
+// 2 (1001/1002/1003) > 1 (1005), and kernel time was monotone in it while
+// depth beyond 4 stages was neutral -> force the register cap instead.
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 4, 3)     // 1006 (regs <= 170)
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 4, 4)      // 1007 (regs <= 128)
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x64x32, 4, 3)      // 1008 (regs <= 170)
+WCN_INST_SM100_DEEP_BOTH_DTYPES(Tile64x128x32, 3, 3)     // 1009 (min smem, regs <= 170)
 
 #undef WCN_INST_SM100_DEEP_BOTH_DTYPES
 #undef WCN_INST_SM100_DEEP
