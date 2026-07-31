@@ -323,6 +323,11 @@ _AB_MASK_GEMM_STRIDED_F32ACC = (
     else []
 )
 
+# Blackwell (sm_100) deep-pipe forward tiles, owned by algo_params_sm100.py. The
+# python arch gate in detail/tile_metadata.py filters them out on non-sm_100 and
+# `_HAS_MASK_GEMM` guards the no-extension case, so importing is unconditional.
+from .algo_params_sm100 import _AB_MASK_SM100_NARROW, _AB_MASK_SM100_WIDE  # noqa: E402
+
 # Full mask_gemm pool (F32Acc + F32-accum-pcoff + F16Acc + F16-accum-pcoff).
 # Referenced by _AB_PARAMS_AUTO so env-var overrides like
 # WARPCONVNET_AB_ALGO_MODE=["mask_gemm"] still see all variants via the "all"
@@ -487,6 +492,12 @@ def _ab_mask_pool(use_fp16_accum: bool, max_ch: int) -> List[Tuple[str, Dict[str
     """
     pool = list(_AB_MASK_GEMM_F32ACC)
     pool.extend(_AB_MASK_GEMM_PCOFF_F32ACC)
+    # sm_100 deep-pipe forward tiles. Measured 1.20-1.55x (median 1.31x) over the
+    # best incumbent on the fused forward at N>=100k, 16/16 cells; they lose
+    # nothing at small N because the autotuner times them like any other
+    # candidate. Banded because 64x128 tiles need C_out>=128 (TileMetadata
+    # .handles_c_out enforces it; pooling the wrong band only wastes sweep time).
+    pool.extend(_AB_MASK_SM100_WIDE if max_ch >= 128 else _AB_MASK_SM100_NARROW)
     if use_fp16_accum:
         pool.extend(_AB_MASK_GEMM_F16ACC)
         pool.extend(_AB_MASK_GEMM_PCOFF_F16ACC)
