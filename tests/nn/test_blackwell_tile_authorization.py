@@ -29,7 +29,10 @@ _SM100_SCAFFOLD = {
     "dgrad": (1100, 1101),
     "wgrad": (1200,),
 }
-_SM100_DEEP_PIPE_FWD = (1000, 1001, 1002, 1003, 1004, 1005)
+# All ten. 1006-1009 are the OCCUPANCY-tuned variants and are the ones the
+# autotuner actually pools (see detail/algo_params_sm100.py), so leaving them
+# out of the authorization coverage was the wrong half to omit.
+_SM100_DEEP_PIPE_FWD = (1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009)
 _SM120_EXPERIMENTAL = {
     "forward": (2000, 2001),
     "dgrad": (2100, 2101),
@@ -202,7 +205,12 @@ def test_candidate_pool_excludes_experimental_by_default():
     ids = {t.tile_id for t in tm.candidate_tiles("forward", 128, 128, 27)}
     assert ids
     assert not ids & set(_SM120_EXPERIMENTAL["forward"])
-    assert not ids & set(_SM100_SCAFFOLD["forward"])
+    # _SM100_SCAFFOLD has no "forward" key any more: ids 1000-1009 were
+    # repurposed from the dead sm100_umma scaffold into the real deep-pipe
+    # forward tiles, which ARE launchable on sm_100. The dgrad/wgrad scaffold
+    # ids stay dead and must never be reachable from a forward pool.
+    assert not ids & set(_SM100_SCAFFOLD["dgrad"])
+    assert not ids & set(_SM100_SCAFFOLD["wgrad"])
 
 
 def test_cache_version_invalidates_pre_blackwell_records():
