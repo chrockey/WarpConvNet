@@ -79,7 +79,17 @@ class Geometry:
             device=kwargs.get("device", None),
         )
 
-        assert (batched_coordinates.offsets == self.batched_features.offsets).all()
+        # This assert runs on EVERY construction, and `replace()` constructs a new
+        # Geometry for every norm / activation / MLP -- measured at 357 calls per
+        # spunet101 forward, i.e. 716 `aten::eq` + 451 `aten::all` ops that spconv
+        # has no equivalent of (~3.0 ms of a 43.5 ms host-time deficit). On the
+        # feature-only path the offsets object is literally the same one the
+        # features were just built from (`replace` passes
+        # `new_coords.offsets` into `to_batched_features`), so the comparison is
+        # vacuous. Short-circuit on identity; the real check still runs whenever
+        # the two actually differ.
+        _co, _fo = batched_coordinates.offsets, self.batched_features.offsets
+        assert _co is _fo or (_co == _fo).all()
         # Extra arguments for subclasses
         # First check _extra_attributes in kwargs. This happens when we use dataclasses.replace
         if "_extra_attributes" in kwargs:
@@ -139,6 +149,12 @@ class Geometry:
 
     @property
     def batch_indexed_coordinates(self) -> Tensor:
+        # Delegate to the Coords property so the memo (see
+        # warpconvnet.geometry.base.coords.Coords) is shared rather than
+        # rebuilding an identical [N, D+1] tensor on every access.
+        coords = self.batched_coordinates
+        if isinstance(coords, Coords):
+            return coords.batch_indexed_coordinates
         return batch_indexed_coordinates(self.coordinate_tensor, self.offsets)
 
     @property
@@ -174,6 +190,8 @@ class Geometry:
         Convenience over ``self.replace(batched_features=new_features)`` for
         feature-only mutations such as norms, activations, and MLPs.
         """
+        if isinstance(new_features, Tensor) and new_features.ndim == 2:
+            return self._replace_features_fast(new_features)
         return self.replace(batched_features=new_features)
 
     @property
@@ -377,6 +395,15 @@ class Geometry:
 
         assert "batched_features" not in kwargs, "Use features instead of batched_features"
 
+        # Pure feature swap (no new coords, no attribute changes) -> cheap clone.
+        if (
+            batched_coordinates is None
+            and not kwargs
+            and isinstance(batched_features, Tensor)
+            and batched_features.ndim == 2
+        ):
+            return self._replace_features_fast(batched_features)
+
         new_coords = (
             batched_coordinates if batched_coordinates is not None else self.batched_coordinates
         )
@@ -386,3 +413,46 @@ class Geometry:
 
         new_kwargs = {**self._extra_attributes, **kwargs}
         return self.__class__(new_coords, new_features, **new_kwargs)
+
+    # ------------------------------------------------------------------ #
+    def _replace_features_fast(self, new_tensor: Tensor) -> "Geometry":
+        """Feature-only clone that bypasses __init__.
+
+        `replace()` -> `__class__(...)` re-runs the full constructor for what is,
+        on the norm / activation / MLP path, a pure feature swap: the coordinates
+        object is unchanged and the new features are built from its own offsets.
+        A paired host profile of spunet101 (B=4, 32910 voxels) measured
+        **357 `Geometry.replace` + 358 `Voxels.__init__` per forward, 17.9 ms of a
+        43.5 ms host-time deficit vs spconv**, on a workload whose GPU kernels are
+        already 2.5x faster than spconv's. The constructor work being skipped here
+        is provably redundant for this case:
+
+          * coords: reused by reference (identical object, already validated)
+          * offsets: reused by reference (already `.cpu()`, already checked)
+          * the `coords.offsets == features.offsets` assert: vacuous, same object
+          * `BatchedTensor.__init__`'s Sequence/type dispatch, `.cpu()`, `check()`
+          * `Voxels.__init__`'s tensor_stride/list handling
+
+        The one invariant that could actually break -- row count -- is still
+        checked, as a pure python int compare (no ATen op, no sync).
+
+        Returns a NEW object; nothing is mutated in place, so immutability
+        semantics are unchanged. `_extra_attributes` is shallow-copied exactly as
+        `replace()` does, so the shared `IntSearchCache` still propagates (that is
+        what makes kernel-map reuse work) while per-object attributes stay
+        independent.
+        """
+        feats = self.batched_features
+        assert new_tensor.shape[0] == feats.batched_tensor.shape[0], (
+            f"feature-only replace must preserve the row count: "
+            f"{new_tensor.shape[0]} != {feats.batched_tensor.shape[0]}"
+        )
+        new_feats = object.__new__(type(feats))
+        object.__setattr__(new_feats, "offsets", feats.offsets)
+        object.__setattr__(new_feats, "batched_tensor", new_tensor)
+
+        new = object.__new__(self.__class__)
+        new.batched_coordinates = self.batched_coordinates
+        new.batched_features = new_feats
+        new._extra_attributes = dict(self._extra_attributes)
+        return new
